@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 import { requireTeacher } from "@/lib/auth"
 import { prisma } from "@/lib/db"
 import { SYSTEM_PROMPT } from "@/lib/prompts"
+import { fetchUrlContent } from "@/lib/fetch-content"
 
 const ACTIONS_PROMPT = `You are an AI assistant inside a lesson builder. You can help the teacher edit their lesson.
 
@@ -33,6 +34,7 @@ IMAGE={"url":"https://example.com/image.jpg","altText":"desc","hotspots":[]}
 PDF={"fileId":"","pageRange":""}
 AUDIO={"sourceType":"upload","fileId":""}
 
+CRITICAL: Fill all generated configs with actual, educational, grade-appropriate content. Do NOT use placeholder values like "Q?", "A", "B", "o1", "S", "T", "D", etc. The shapes are only templates for the JSON structure.
 Keep action count small (1-3 max). Reply naturally. If you can't do something, explain why.`
 
 const fullSystem = `${SYSTEM_PROMPT}\n\n${ACTIONS_PROMPT}`
@@ -140,6 +142,21 @@ export async function POST(req: Request, { params }: { params: Promise<{ lessonI
   const { message, messages: history } = await req.json()
   if (!message?.trim()) return NextResponse.json({ error: "Message is required" }, { status: 400 })
 
+  // Extract URLs and scrape content
+  const urlRegex = /https?:\/\/[^\s]+/gi
+  const urls = message.match(urlRegex) || []
+  let scrapedContent = ""
+
+  for (const rawUrl of urls) {
+    const url = rawUrl.replace(/[.,;:!?)]+$/, "")
+    try {
+      const content = await fetchUrlContent(url)
+      scrapedContent += `\n\n--- Content scraped from URL: ${url} ---\n${content}\n`
+    } catch (err) {
+      console.error(`Failed to scrape ${url}:`, err)
+    }
+  }
+
   const lessonContext = {
     title: lesson.title,
     status: lesson.status,
@@ -155,7 +172,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ lessonI
     conversationHistory = history.slice(0, -1).slice(-6).map((m: any) => `${m.role === "user" ? "Teacher" : "Assistant"}: ${m.content}`).join("\n")
   }
 
-  const userPrompt = `Current lesson:\n${JSON.stringify(lessonContext, null, 2)}\n\n${conversationHistory ? `Conversation:\n${conversationHistory}\n\n` : ""}Teacher: ${message}`
+  const userPrompt = `Current lesson:\n${JSON.stringify(lessonContext, null, 2)}\n\n${conversationHistory ? `Conversation:\n${conversationHistory}\n\n` : ""}${scrapedContent ? `Scraped Web Material:\n${scrapedContent}\n\n` : ""}Teacher: ${message}`
 
   // Find a working streamer
   let chosenStreamer: typeof streamers[0] | null = null

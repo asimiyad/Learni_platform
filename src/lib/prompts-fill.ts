@@ -14,7 +14,7 @@ const FILL_CONFIGS: Record<string, string> = {
   AUDIO: '{"sourceType":"upload","fileId":""}',
 }
 
-function fillSystemPrompt(blockType: string, sectionTitle: string, lessonContext: string): string {
+function fillSystemPrompt(blockType: string, sectionTitle: string, lessonContext: string, sourceMaterial?: string): string {
   const config = FILL_CONFIGS[blockType] || "{}"
   return `You are generating ONE block for a lesson. Output ONLY valid JSON for this block's config. No markdown, no backticks.
 
@@ -22,8 +22,10 @@ Block type: ${blockType}
 Config shape: ${config}
 Section: "${sectionTitle}"
 Lesson: ${lessonContext}
+${sourceMaterial ? `Source Material (use this to generate the actual questions, options, content, etc.):\n${sourceMaterial}\n` : ""}
 
-Generate grade-appropriate, accurate educational content for this single block. Respond with ONLY the config JSON object.`
+Generate grade-appropriate, accurate educational content for this single block${sourceMaterial ? " based on the provided Source Material" : ""}. Respond with ONLY the config JSON object.
+CRITICAL: You MUST replace all values, including keys if needed (except the structure itself), with actual lesson content. The fields in 'Config shape' are only templates. You must generate realistic, high-quality, and grade-appropriate content. Fill in ALL placeholders with real educational questions, answers, options, and content. DO NOT output generic placeholders like "Q?", "A", "B", "o1", etc.`
 }
 
 export { fillSystemPrompt }

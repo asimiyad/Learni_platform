@@ -154,12 +154,27 @@ async function callAi(system: string, user: string): Promise<string> {
   for (const name of sorted) {
     const p = providerByName[name]
     if (!p) continue
-    try {
-      return await p.generate(system, user)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      console.warn(`[${name}] Failed: ${msg}`)
-      last = err instanceof Error ? err : new Error(String(err))
+    let retries = 3
+    let delay = 2000
+    while (retries > 0) {
+      try {
+        return await p.generate(system, user)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        console.warn(`[${name}] Failed: ${msg}`)
+        last = err instanceof Error ? err : new Error(String(err))
+
+        // If it's a rate limit (429 or containing "rate limit" or similar), wait and retry
+        const isRateLimit = msg.includes("429") || msg.toLowerCase().includes("rate limit")
+        if (isRateLimit && retries > 1) {
+          console.warn(`[${name}] Rate limited. Retrying in ${delay}ms... (${retries - 1} retries left)`)
+          await new Promise((resolve) => setTimeout(resolve, delay))
+          retries--
+          delay *= 2 // Exponential backoff
+        } else {
+          break
+        }
+      }
     }
   }
   throw last ?? new Error("All AI providers failed")
@@ -193,8 +208,14 @@ async function generateOutline(source: string, sourceType: string): Promise<any>
   return outline
 }
 
-async function fillBlock(blockType: string, sectionTitle: string, lessonContext: string): Promise<any> {
-  const system = fillSystemPrompt(blockType, sectionTitle, lessonContext)
+async function fillBlock(blockType: string, sectionTitle: string, lessonContext: string, source: string): Promise<any> {
+  // Truncate source material to save tokens and avoid rate limits
+  const maxSourceLen = 4000
+  const truncatedSource = source.length > maxSourceLen
+    ? source.slice(0, maxSourceLen) + "\n\n[Content truncated to save tokens]"
+    : source
+
+  const system = fillSystemPrompt(blockType, sectionTitle, lessonContext, truncatedSource)
   const raw = await callAi(system, `Generate the config for a ${blockType} block in section "${sectionTitle}".`)
   return parseJson(raw)
 }
@@ -207,8 +228,8 @@ export async function generateLesson(source: string, sourceType: "text" | "topic
 
   const lessonContext = JSON.stringify({ title: outline.title, subject: outline.subject, grade: outline.grade })
 
-  // Step 2: Fill all blocks in parallel
-  const fillTasks: { sectionIndex: number; blockIndex: number; promise: Promise<any> }[] = []
+  // Step 2: Fill all blocks
+  const fillTasks: { sectionIndex: number; blockIndex: number; fn: () => Promise<any> }[] = []
 
   for (let si = 0; si < outline.sections.length; si++) {
     const sec = outline.sections[si]
@@ -218,12 +239,25 @@ export async function generateLesson(source: string, sourceType: "text" | "topic
       fillTasks.push({
         sectionIndex: si,
         blockIndex: bi,
-        promise: fillBlock(blockType, sec.title || "", lessonContext),
+        fn: () => fillBlock(blockType, sec.title || "", lessonContext, source),
       })
     }
   }
 
-  const results = await Promise.allSettled(fillTasks.map((t) => t.promise))
+  // Run tasks sequentially with a small delay between each to prevent API rate limits
+  const results: PromiseSettledResult<any>[] = []
+  for (let i = 0; i < fillTasks.length; i++) {
+    const task = fillTasks[i]
+    if (i > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    try {
+      const val = await task.fn()
+      results.push({ status: "fulfilled", value: val })
+    } catch (reason) {
+      results.push({ status: "rejected", reason })
+    }
+  }
 
   // Assemble lesson
   const lesson: any = {
